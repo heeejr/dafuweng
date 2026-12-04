@@ -1,0 +1,13 @@
+{
+  "name": "monopoly-cn",
+  "version": "1.0.0",
+  "private": true,
+  "description": "经典大富翁 · 中文联机版（2 ~ 10 人）",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
