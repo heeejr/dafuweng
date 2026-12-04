@@ -102,6 +102,9 @@
   .lanline span{color:#6f8296;font-size:11px;}
   .lantip{margin-top:10px;font-size:11.5px;line-height:1.75;color:#7f93a8;text-align:left;
     background:rgba(255,255,255,.04);border:1px dashed rgba(255,255,255,.12);border-radius:10px;padding:8px 10px;}
+  .lanqr{margin:12px 0 6px;text-align:center;}
+  .lanqr img{width:148px;height:148px;background:#fff;border:7px solid #fff;border-radius:10px;
+    box-shadow:0 4px 14px rgba(0,0,0,.35);}
 
   /* ============ 游戏主界面 ============ */
   #game{padding:10px 12px;}
@@ -505,24 +508,39 @@ function send(obj){
 function clearSession(){ try{ localStorage.removeItem('mp_session'); }catch(e){} }
 function saveSession(){ if(spToken && S) { try{ localStorage.setItem('mp_session', JSON.stringify({ code: S.code, token: spToken })); }catch(e){} } }
 
+function renderLan(lan){
+  var isPublic = !/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname);
+  var list = '';
+  var tip = '';
+  if(isPublic){
+    var here = location.origin + '/';
+    list = '<div class="lanline"><a href="' + esc(here) + '">' + esc(here) + '</a><span> · 云端服务器</span></div>';
+    tip = '<div class="lantip">把上面的链接发给朋友，或者让朋友扫二维码进游戏。同一房间的人用同一个链接。</div>';
+  } else {
+    if(!lan || !lan.length) return;
+    var portTxt = location.port ? (':' + location.port) : '';
+    list = lan.map(function(x){
+      var ip = typeof x === 'string' ? x : x.ip;
+      var nm = typeof x === 'string' ? '' : (' · ' + x.name);
+      return '<div class="lanline"><a href="http://' + esc(ip) + portTxt + '/">http://' + esc(ip) + portTxt + '</a><span>' + esc(nm) + '</span></div>';
+    }).join('');
+    tip = '<div class="lantip">打不开？最稳的办法是<strong>用你的手机开热点，电脑连这个热点</strong>，其他人也连同一个热点（校园网、公司网、酒店网常开「客户端隔离」，同一个 WiFi 也互相访问不到）。换网络后这页会自动刷新出新地址。也可以让对方打开上面的 /ping 地址，能返回 pong 说明网络通了。</div>';
+  }
+  $('lanHint').innerHTML =
+    '<div class="lanqr"><img src="/lan-qr.png?v=' + Date.now() + '" alt="手机扫码进游戏" onerror="this.parentNode.style.display=\'none\'"></div>' +
+    '<div style="margin-bottom:6px">手机扫码进游戏，或者直接打开下面地址：</div>' + list + tip;
+}
+
 function handle(m){
   if(m.t === 'joined'){
     MY = m.playerId; spToken = m.token;
     TILES = m.tiles; GROUPS = m.groups;
     boardBuilt = false; lastPos = {}; animQueue = {}; lastDiceSeq = 0; lastCardSeq = 0;
     $('entry').classList.add('hide');
-    if(m.lan && m.lan.length){
-      var list = m.lan.map(function(x){
-        var ip = typeof x === 'string' ? x : x.ip;
-        var nm = typeof x === 'string' ? '' : (' · ' + x.name);
-        return '<div class="lanline"><a href="http://' + esc(ip) + ':' + esc(location.port || 80) + '/">http://' + esc(ip) + ':' + esc(location.port || 80) + '</a><span>' + esc(nm) + '</span></div>';
-      }).join('');
-      $('lanHint').innerHTML =
-        '<div style="margin-bottom:6px">联机地址（朋友连同一个 WiFi 后打开）：</div>' + list +
-        '<div class="lantip">打不开？❶ 确认朋友连的是同一个 WiFi（用手机流量不算）❷ 学校、公司、酒店的网络常开「客户端隔离」，同一个 WiFi 也互相访问不到，改用手机热点最稳 ❸ 不在同一个网络，就双击「公网联机.bat」，会得到一个任何网络都能打开的公网地址 ❹ 排查时让对方打开 上面对应的 /ping 地址，能返回 pong 说明网络是通的</div>';
-    }
+    renderLan(m.lan);
     return;
   }
+  if(m.t === 'lan'){ renderLan(m.lan); return; }
   if(m.t === 'state'){
     var prevCode = S ? S.code : null;
     S = m.game;

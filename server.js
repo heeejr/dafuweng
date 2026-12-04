@@ -9,11 +9,18 @@ const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
 
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = Number(process.env.PORT) || 80;
 /* 本地运行用 ./public，云端扁平部署（index.html 与 server.js 同级）也能跑 */
 const PUBLIC_DIR = fs.existsSync(path.join(__dirname, 'public', 'index.html'))
   ? path.join(__dirname, 'public')
   : __dirname;
+
+/* qrcode 依赖：云上装在根 node_modules，本地装在 tools/node_modules */
+function loadQR() {
+  const tries = ['qrcode', path.join(__dirname, 'tools', 'node_modules', 'qrcode')];
+  for (const t of tries) { try { return require(t); } catch (e) { } }
+  return null;
+}
 
 /* ===================== 静态文件服务 ===================== */
 const MIME = {
@@ -27,6 +34,8 @@ const MIME = {
   '.ico': 'image/x-icon'
 };
 
+const ACCESS_LOG = path.join(os.tmpdir(), 'monopoly-access.log');
+
 const server = http.createServer((req, res) => {
   let urlPath;
   try {
@@ -34,10 +43,24 @@ const server = http.createServer((req, res) => {
   } catch (e) {
     res.writeHead(400); return res.end('bad request');
   }
+  try {
+    const ua = String(req.headers['user-agent'] || '-').replace(/[\r\n]/g, ' ').slice(0, 140);
+    const ip = String(req.socket.remoteAddress || '').replace('::ffff:', '');
+    fs.appendFileSync(ACCESS_LOG, `${new Date().toISOString()} ${ip} ${req.method} ${req.url} ${ua}\n`);
+  } catch (e) { }
   if (urlPath === '/') urlPath = '/index.html';
+  /* 扁平部署时源码和 index.html 同目录，别把服务端代码当静态文件发出去 */
+  if (/\.(js|json|md|bat|log|gitignore)$/i.test(urlPath)) { res.writeHead(404); return res.end('404'); }
   if (urlPath === '/ping') {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     return res.end('pong ' + new Date().toISOString());
+  }
+  if (urlPath === '/lan-qr.png') {
+    return ensureQR(req).then((buf) => {
+      if (!buf) { res.writeHead(404); return res.end('no qr'); }
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
+      res.end(buf);
+    });
   }
   const filePath = path.normalize(path.join(PUBLIC_DIR, urlPath));
   if (!filePath.startsWith(PUBLIC_DIR)) { res.writeHead(403); return res.end('forbidden'); }
@@ -300,7 +323,8 @@ function lanIPs() {
   const nets = os.networkInterfaces();
   const score = (ip) => {
     if (ip.startsWith('192.168.137.')) return 100;          // Windows 移动热点
-    if (ip.startsWith('192.168.')) return 90;
+    if (/^172\.20\.10\./.test(ip)) return 98;               // iPhone 热点
+    if (ip.startsWith('192.168.')) return 95;               // 安卓热点 / 家用路由
     if (ip.startsWith('10.')) return 70;
     if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) return 60;
     return 10;
@@ -312,8 +336,9 @@ function lanIPs() {
       out.push({ ip: n.address, name: name.replace(/^本地连接\*?\s*/, '虚拟网卡') });
     }
   }
-  out.sort((a, b) => score(b.ip) - score(a.ip));
-  return out;
+  const VIRT = /(vmware|virtualbox|vethernet|hyper-?v|wsl|docker|vmnet|tap|tun|tailscale|zerotier)/i;
+  const rank = (o) => score(o.ip) - (VIRT.test(o.name) ? 60 : 0);
+  out.sort((a, b) => rank(b) - rank(a));  return out;
 }
 
 /* ===================== 房间与游戏状态 ===================== */
@@ -1215,10 +1240,53 @@ function onMessage(conn, raw) {
   }
 }
 
+/* 扫码图：云端就用公网域名，本地就用局域网 IP，换网络（比如切到手机热点）自动跟着变 */
+let qrBuf = null, qrUrl = '', qrTask = null, qrTaskUrl = '';
+const PRIVATE_HOST = /^(localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1)/i;
+
+function qrTargetUrl(req) {
+  try {
+    if (req && req.headers) {
+      const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      const hostOnly = rawHost.split(':')[0];
+      if (rawHost && hostOnly && !PRIVATE_HOST.test(hostOnly)) {
+        const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() || 'http';
+        return proto + '://' + rawHost + '/';
+      }
+    }
+  } catch (e) { }
+  const ips = lanIPs();
+  if (!ips.length) return '';
+  const host = PORT === 80 ? ips[0].ip : ips[0].ip + ':' + PORT;
+  return 'http://' + host + '/';
+}
+
+function ensureQR(req) {
+  const url = qrTargetUrl(req);
+  if (!url) return Promise.resolve(null);
+  if (qrUrl === url && qrBuf) return Promise.resolve(qrBuf);
+  if (qrTask && qrTaskUrl === url) return qrTask;
+  const QR = loadQR();
+  if (!QR) return Promise.resolve(qrBuf);
+  qrTaskUrl = url;
+  qrTask = new Promise((resolve) => {
+    QR.toBuffer(url, { width: 460, margin: 1, errorCorrectionLevel: 'M' }).then((buf) => {
+      qrBuf = buf; qrUrl = url; qrTask = null;
+      try { fs.writeFileSync(path.join(PUBLIC_DIR, 'lan-qr.png'), buf); } catch (e) { }
+      console.log('  扫码图已更新： ' + url);
+      resolve(buf);
+    }).catch(() => { qrTask = null; resolve(qrBuf); });
+  });
+  return qrTask;
+}
+
+function makeLanQR() { ensureQR().catch(() => { }); }
+
 /* ===================== 启动 ===================== */
 if (require.main === module) {
   server.listen(PORT, '0.0.0.0', () => {
     const ips = lanIPs();
+    makeLanQR();
     console.log('');
     console.log('  ╔══════════════════════════════════════════╗');
     console.log('  ║        经典大富翁 · 联机服务器           ║');
@@ -1230,6 +1298,23 @@ if (require.main === module) {
     console.log('  同一 WiFi 下的朋友用局域网地址加入房间即可。');
     console.log('  按 Ctrl+C 停止服务器。');
     console.log('');
+    console.log('  提示：校园网、公司网、酒店网常开「客户端隔离」，同一个 WiFi 也互相连不上。');
+    console.log('        最稳的做法是用手机开热点，电脑连热点，其他人也连这个热点。');
+    console.log('');
+
+    let lastLanSig = JSON.stringify(lanIPs());
+    setInterval(() => {
+      const now = lanIPs();
+      const sig = JSON.stringify(now);
+      if (sig === lastLanSig) return;
+      lastLanSig = sig;
+      console.log('  网络变化，新地址： ' + (qrTargetUrl() || '(未检测到局域网地址)'));
+      makeLanQR();
+      for (const c of conns) {
+        if (!c.roomCode) continue;
+        try { send(c, { t: 'lan', lan: now }); } catch (e) { }
+      }
+    }, 5000);
   });
 }
 
